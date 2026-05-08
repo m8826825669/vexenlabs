@@ -1,0 +1,396 @@
+# Vexen Labs — Complete Deployment Guide
+# Server: DigitalOcean 157.245.248.210
+# Domain: vexenlabs.com
+
+==============================================================
+STEP 1 — UPLOAD NEW FRONTEND FILES TO SERVER
+==============================================================
+
+On your WINDOWS machine, open CMD and run:
+
+  cd D:\mywork\vexenlabs\frontend
+
+  REM Copy all new src files to server
+  scp -r src\app\*.tsx           root@157.245.248.210:/var/www/vexenlabs/frontend/src/app/
+  scp -r src\app\auth            root@157.245.248.210:/var/www/vexenlabs/frontend/src/app/
+  scp -r src\app\dashboard       root@157.245.248.210:/var/www/vexenlabs/frontend/src/app/
+  scp -r src\app\products        root@157.245.248.210:/var/www/vexenlabs/frontend/src/app/
+  scp -r src\app\contact         root@157.245.248.210:/var/www/vexenlabs/frontend/src/app/
+  scp -r src\app\payment-success root@157.245.248.210:/var/www/vexenlabs/frontend/src/app/
+  scp -r src\components          root@157.245.248.210:/var/www/vexenlabs/frontend/src/
+  scp -r src\lib                 root@157.245.248.210:/var/www/vexenlabs/frontend/src/
+  scp    src\middleware.ts        root@157.245.248.210:/var/www/vexenlabs/frontend/src/
+  scp    tailwind.config.js      root@157.245.248.210:/var/www/vexenlabs/frontend/
+  scp    next.config.js          root@157.245.248.210:/var/www/vexenlabs/frontend/
+  scp    package.json            root@157.245.248.210:/var/www/vexenlabs/frontend/
+  scp    tsconfig.json           root@157.245.248.210:/var/www/vexenlabs/frontend/
+  scp    postcss.config.js       root@157.245.248.210:/var/www/vexenlabs/frontend/
+
+  OR zip and upload everything:
+  tar -czf frontend.tar.gz --exclude=node_modules --exclude=.next .
+  scp frontend.tar.gz root@157.245.248.210:/var/www/vexenlabs/
+
+
+==============================================================
+STEP 2 — SSH INTO YOUR SERVER
+==============================================================
+
+  ssh root@157.245.248.210
+
+
+==============================================================
+STEP 3 — FIX BACKEND (corsheaders duplicate)
+==============================================================
+
+  nano /var/www/vexenlabs/backend/config/settings.py
+
+  Find INSTALLED_APPS and ensure corsheaders appears ONLY ONCE:
+
+  INSTALLED_APPS = [
+      'django.contrib.admin',
+      'django.contrib.auth',
+      'django.contrib.contenttypes',
+      'django.contrib.sessions',
+      'django.contrib.messages',
+      'django.contrib.staticfiles',
+      'rest_framework',
+      'rest_framework_simplejwt',
+      'rest_framework_simplejwt.token_blacklist',
+      'corsheaders',          # ← only one!
+      'django_filters',
+      'apps.accounts',
+      'apps.products',
+      'apps.orders',
+      'apps.licenses',
+      'apps.downloads',
+  ]
+
+  Save: Ctrl+X → Y → Enter
+
+
+==============================================================
+STEP 4 — FIX BACKEND .env
+==============================================================
+
+  nano /var/www/vexenlabs/backend/.env
+
+  Make sure it contains exactly this (replace keys with yours):
+
+  SECRET_KEY=your-50-char-random-secret-key-here
+  DEBUG=False
+  ALLOWED_HOSTS=vexenlabs.com,www.vexenlabs.com,157.245.248.210,localhost,127.0.0.1
+  DATABASE_URL=sqlite:////var/www/vexenlabs/backend/db.sqlite3
+  CORS_ALLOWED_ORIGINS=https://vexenlabs.com,https://www.vexenlabs.com
+  RAZORPAY_KEY_ID=rzp_live_XXXXXXXXXXXXXXXX
+  RAZORPAY_KEY_SECRET=your_razorpay_secret
+  EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+  EMAIL_HOST=smtp.gmail.com
+  EMAIL_PORT=587
+  EMAIL_HOST_USER=your@gmail.com
+  EMAIL_HOST_PASSWORD=your-16-char-app-password
+  DEFAULT_FROM_EMAIL=Vexen Labs <noreply@vexenlabs.com>
+  SITE_URL=https://vexenlabs.com
+  SUPPORT_EMAIL=support@vexenlabs.com
+  REDIS_URL=
+
+  Save: Ctrl+X → Y → Enter
+
+  Generate a real SECRET_KEY:
+  cd /var/www/vexenlabs/backend
+  source venv/bin/activate
+  python -c "import secrets; print(secrets.token_urlsafe(50))"
+  Copy the output into .env SECRET_KEY
+
+
+==============================================================
+STEP 5 — RUN DATABASE MIGRATIONS
+==============================================================
+
+  cd /var/www/vexenlabs/backend
+  source venv/bin/activate
+
+  python manage.py makemigrations accounts products orders licenses downloads
+  python manage.py migrate
+  python manage.py collectstatic --noinput
+  python manage.py seed_products
+  python manage.py createsuperuser
+  (Enter: username=admin, email=your@email.com, password=StrongPass123!)
+
+
+==============================================================
+STEP 6 — VERIFY BACKEND WORKS
+==============================================================
+
+  python manage.py check
+  # Should say: System check identified no issues (0 silenced)
+
+  # Test it manually:
+  gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 1 --timeout 30
+  # Should start without errors. Press Ctrl+C to stop.
+
+
+==============================================================
+STEP 7 — FIX DJANGO SERVICE FILE
+==============================================================
+
+  cat /etc/systemd/system/django.service
+
+  It should look like this (fix paths if different):
+
+  [Unit]
+  Description=Vexen Labs Django Backend
+  After=network.target
+
+  [Service]
+  User=www-data
+  Group=www-data
+  WorkingDirectory=/var/www/vexenlabs/backend
+  EnvironmentFile=/var/www/vexenlabs/backend/.env
+  ExecStart=/var/www/vexenlabs/backend/venv/bin/gunicorn \
+      config.wsgi:application \
+      --bind 127.0.0.1:8000 \
+      --workers 2 \
+      --timeout 120 \
+      --access-logfile /var/log/vexenlabs-backend.log \
+      --error-logfile /var/log/vexenlabs-backend-error.log
+  Restart=always
+  RestartSec=5
+
+  [Install]
+  WantedBy=multi-user.target
+
+  If you need to update it:
+  nano /etc/systemd/system/django.service
+
+  After editing:
+  systemctl daemon-reload
+
+
+==============================================================
+STEP 8 — BUILD FRONTEND
+==============================================================
+
+  cd /var/www/vexenlabs/frontend
+
+  # Create .env.local
+  cat > .env.local << 'EOF'
+  NEXT_PUBLIC_API_URL=https://vexenlabs.com
+  NEXT_PUBLIC_SITE_URL=https://vexenlabs.com
+  NEXT_PUBLIC_RAZORPAY_KEY_ID=rzp_live_XXXXXXXXXXXXXXXX
+  EOF
+
+  # Install dependencies
+  npm install --legacy-peer-deps
+
+  # Build (takes 3-5 minutes)
+  npm run build
+
+  # You should see:
+  # ✓ Compiled successfully
+  # Route (app)  ...
+
+
+==============================================================
+STEP 9 — FIX FRONTEND SERVICE FILE
+==============================================================
+
+  cat /etc/systemd/system/vexenlabs-frontend.service
+  # or: cat /etc/systemd/system/frontend.service
+
+  It should look like this:
+
+  [Unit]
+  Description=Vexen Labs Next.js Frontend
+  After=network.target
+
+  [Service]
+  User=www-data
+  Group=www-data
+  WorkingDirectory=/var/www/vexenlabs/frontend
+  Environment=NODE_ENV=production
+  Environment=PORT=3000
+  Environment=HOSTNAME=127.0.0.1
+  ExecStart=/usr/bin/node /var/www/vexenlabs/frontend/.next/standalone/server.js
+  Restart=always
+  RestartSec=5
+
+  [Install]
+  WantedBy=multi-user.target
+
+  After editing:
+  systemctl daemon-reload
+
+
+==============================================================
+STEP 10 — FIX PERMISSIONS
+==============================================================
+
+  chown -R www-data:www-data /var/www/vexenlabs
+  chmod -R 755 /var/www/vexenlabs
+
+
+==============================================================
+STEP 11 — NGINX CONFIG
+==============================================================
+
+  cat /etc/nginx/sites-available/vexenlabs
+  # Should contain this config (create/update if needed):
+
+  nano /etc/nginx/sites-available/vexenlabs
+
+  Paste this:
+  ─────────────────────────────────────────────────────────────
+  server {
+      listen 80;
+      server_name vexenlabs.com www.vexenlabs.com;
+      return 301 https://$host$request_uri;
+  }
+
+  server {
+      listen 443 ssl;
+      server_name vexenlabs.com www.vexenlabs.com;
+
+      ssl_certificate     /etc/letsencrypt/live/vexenlabs.com/fullchain.pem;
+      ssl_certificate_key /etc/letsencrypt/live/vexenlabs.com/privkey.pem;
+      include /etc/letsencrypt/options-ssl-nginx.conf;
+
+      client_max_body_size 100M;
+
+      location /static/ {
+          alias /var/www/vexenlabs/backend/staticfiles/;
+          expires 1y;
+          add_header Cache-Control "public, immutable";
+      }
+
+      location /media/ {
+          alias /var/www/vexenlabs/backend/media/;
+      }
+
+      location /api/ {
+          proxy_pass http://127.0.0.1:8000;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_read_timeout 120s;
+      }
+
+      location /admin/ {
+          proxy_pass http://127.0.0.1:8000;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto $scheme;
+      }
+
+      location / {
+          proxy_pass http://127.0.0.1:3000;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection 'upgrade';
+      }
+  }
+  ─────────────────────────────────────────────────────────────
+
+  # Enable it:
+  ln -sf /etc/nginx/sites-available/vexenlabs /etc/nginx/sites-enabled/
+  rm -f /etc/nginx/sites-enabled/default
+
+  # Test config:
+  nginx -t
+  # Should say: syntax is ok
+
+
+==============================================================
+STEP 12 — SSL CERTIFICATE (if not already done)
+==============================================================
+
+  # Make sure DNS A record points to 157.245.248.210 first!
+  # Check: dig vexenlabs.com +short  →  should return 157.245.248.210
+
+  certbot --nginx -d vexenlabs.com -d www.vexenlabs.com
+  # Select: 2 (Redirect HTTP to HTTPS)
+
+  # Test auto-renewal:
+  certbot renew --dry-run
+
+
+==============================================================
+STEP 13 — START ALL SERVICES
+==============================================================
+
+  systemctl start django
+  systemctl start vexenlabs-frontend  (or frontend, check your service name)
+  systemctl reload nginx
+
+  # Check status:
+  systemctl status django
+  systemctl status vexenlabs-frontend
+  systemctl status nginx
+
+
+==============================================================
+STEP 14 — ADD SWAP (if not done)
+==============================================================
+
+  # Check current memory:
+  free -h
+
+  # If swap is 0, add 2GB:
+  fallocate -l 2G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  echo 'vm.swappiness=10' >> /etc/sysctl.conf
+  sysctl -p
+
+
+==============================================================
+STEP 15 — VERIFY EVERYTHING WORKS
+==============================================================
+
+  # Quick health check:
+  curl -s http://127.0.0.1:8000/api/products/ | python3 -c "import sys,json; d=json.load(sys.stdin); print('Products:', len(d.get('results', d)))"
+  curl -I https://vexenlabs.com
+  # Should return: HTTP/2 200
+
+  # Check logs if anything fails:
+  journalctl -u django -n 30 --no-pager
+  journalctl -u vexenlabs-frontend -n 30 --no-pager
+  tail -50 /var/log/nginx/error.log
+
+
+==============================================================
+REDEPLOYMENT (when you make code changes)
+==============================================================
+
+  # Upload changed files from Windows:
+  scp -r src root@157.245.248.210:/var/www/vexenlabs/frontend/
+
+  # On server — rebuild and restart:
+  cd /var/www/vexenlabs/frontend
+  npm run build
+  systemctl restart vexenlabs-frontend
+
+  # For backend changes:
+  cd /var/www/vexenlabs/backend
+  source venv/bin/activate
+  python manage.py migrate  (if models changed)
+  systemctl restart django
+
+
+==============================================================
+QUICK COMMANDS CHEAT SHEET
+==============================================================
+
+  systemctl restart django                    # Restart backend
+  systemctl restart vexenlabs-frontend        # Restart frontend
+  systemctl reload nginx                      # Reload nginx config
+  systemctl status django                     # Check backend status
+  journalctl -u django -f                     # Live backend logs
+  journalctl -u vexenlabs-frontend -f         # Live frontend logs
+  tail -f /var/log/nginx/access.log           # Live visitor logs
+  free -h                                     # Check memory
+  df -h /                                     # Check disk space
+  cd /var/www/vexenlabs/backend && source venv/bin/activate && python manage.py shell
